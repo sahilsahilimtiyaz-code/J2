@@ -186,6 +186,15 @@ fun QuickPanelOverlay(
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         QuickAccessRow(
+                            glyph = HudGlyph.SPARKLES,
+                            label = if (state.floatingHudActive) "Floating Window (ON)" else "Floating Window",
+                            accent = if (state.floatingHudActive) JarvisPalette.Success else JarvisPalette.CyanBright,
+                            onClick = {
+                                onToggleFloatingHud()
+                                onClose()
+                            },
+                        )
+                        QuickAccessRow(
                             glyph = HudGlyph.CAMERA,
                             label = "Camera Vision",
                             accent = JarvisPalette.CyanBright,

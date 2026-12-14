@@ -52,6 +52,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     init {
         _ui.update { it.copy(appVersionName = updateChecker.currentVersionName()) }
 
+        viewModelScope.launch {
+            com.jarvis.assistant.service.JarvisFloatingHudService.isRunning.collect { running ->
+                _ui.update { it.copy(floatingHudActive = running) }
+            }
+        }
+
         // Ask the Octa-Jarvis site whether a newer build exists, shortly after launch
         // so the first screen has already settled when the popup appears.
         viewModelScope.launch {
@@ -342,13 +348,35 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleFloatingHud() {
-        val next = !_ui.value.floatingHudActive
-        _ui.update { it.copy(floatingHudActive = next) }
-        if (next) {
-            com.jarvis.assistant.service.JarvisFloatingHudService.start(appContext)
-        } else {
+        val currentlyRunning = com.jarvis.assistant.service.JarvisFloatingHudService.isRunning.value
+        if (currentlyRunning) {
             com.jarvis.assistant.service.JarvisFloatingHudService.stop(appContext)
+            core.setNotice("Floating J.A.R.V.I.S. window closed.")
+            return
         }
+        if (!PermissionStatus.canDrawOverlays(appContext)) {
+            PermissionStatus.openOverlaySettings(appContext)
+            core.setNotice(
+                "Allow 'Display over other apps' for J.A.R.V.I.S., then tap ORB HUD again.",
+            )
+            refreshPermissions()
+            return
+        }
+        val started = com.jarvis.assistant.service.JarvisFloatingHudService.start(
+            appContext,
+            enableBackgroundListening = true,
+        )
+        if (started) {
+            if (PermissionStatus.read(appContext).microphone && !core.state.value.serviceActive) {
+                core.startBackgroundListening()
+            }
+            core.setNotice(
+                "Floating J.A.R.V.I.S. window active. Say \"${_ui.value.settings.voice.wakeWord.ifBlank { "Jarvis" }}\" over any app.",
+            )
+        } else {
+            core.setNotice("Could not launch the floating window. Check overlay permissions.")
+        }
+        refreshPermissions()
     }
 
     suspend fun createMasterBackup(): String =

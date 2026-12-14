@@ -48,7 +48,7 @@ object NaturalResponseSanitizer {
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
     )
     private val INTERNAL_DIRECTIVE_REGEX = Regex(
-        """\[(?:Action complete on phone|Action finished|BACKGROUND MONITORING OBSERVATION|System note|Tool result|BLOCKED_INJECTION_ATTEMPT)[^\]]*]""",
+        """\[(?:Action complete on phone|Action finished|BACKGROUND MONITORING OBSERVATION|System note|Tool result|BLOCKED_INJECTION_ATTEMPT)[^\]]*\]""",
         RegexOption.IGNORE_CASE,
     )
     private val PROMPT_ECHO_LINE_REGEX = Regex(
@@ -57,10 +57,16 @@ object NaturalResponseSanitizer {
     private val CODE_FENCE_REGEX = Regex("""```([a-zA-Z0-9_+\-#]*)\s*\n?(.*?)```""", RegexOption.DOT_MATCHES_ALL)
     private val UNCLOSED_CODE_FENCE_REGEX = Regex("""```([a-zA-Z0-9_+\-#]*)\s*\n?(.*)$""", RegexOption.DOT_MATCHES_ALL)
     private val INLINE_TOOL_JSON_REGEX = Regex("""(?s)\{\s*"(?:name|tool|function|tool_name|call)"\s*:\s*"[^"]+".*?\}""")
-    private val MARKDOWN_LINK_REGEX = Regex("""\[([^\]\n]+)]\((https?://[^)\s]+)\)""")
+    private val MARKDOWN_LINK_REGEX = Regex("""\[([^\]\n]+)\]\((https?://[^)\s]+)\)""")
     private val RAW_URL_REGEX = Regex("""https?://\S+""")
     private val MARKDOWN_HEADING_REGEX = Regex("""(?m)^\s{0,3}#{1,6}\s+""")
     private val TELEMETRY_BANNER_REGEX = Regex("""(?m)^\s*={3,}.*?={3,}\s*$""")
+    private val STRONG_SINGLE_LINE_CODE_REGEX = Regex(
+        """^(?:def\s+\w+\s*\(|class\s+\w+\s*[:(\{]|fun\s+\w+\s*\(|from\s+[\w.]+\s+import\b|import\s+[\w.]+|print\s*\(|println\s*\(|console\.log\s*\(|(?:val|var|const|let)\s+\w+\s*=|#include\b|#!/|\<\?php|\<script\b|SELECT\s+.+\s+FROM\b)""",
+    )
+    private val CODE_LINE_REGEX = Regex(
+        """^(?:def |class |fun |val |var |import |from |return |if\s*\(|for\s*\(|while\s*\(|public |private |const |let |function |#include|print\(|println\(|console\.log|//|/\*|\{|\}|\[|\]|<\?|\w+\s*=\s*[\[\{'"\d])""",
+    )
 
     private val CODE_LANGUAGES = setOf(
         "python", "py", "kotlin", "java", "js", "javascript", "ts", "typescript",
@@ -188,20 +194,14 @@ object NaturalResponseSanitizer {
         val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
         if (lines.isEmpty()) return false
 
-        val strongSingleLineCodeRegex = Regex(
-            """^(?:def\s+\w+\s*\(|class\s+\w+\s*[:({]|fun\s+\w+\s*\(|from\s+[\w.]+\s+import\b|import\s+[\w.]+|print\s*\(|println\s*\(|console\.log\s*\(|(?:val|var|const|let)\s+\w+\s*=|#include\b|#!/|\<\?php|\<script\b|SELECT\s+.+\s+FROM\b)""",
-        )
         if (lines.size == 1) {
             val single = lines[0]
-            if (strongSingleLineCodeRegex.containsMatchIn(single)) return true
+            if (STRONG_SINGLE_LINE_CODE_REGEX.containsMatchIn(single)) return true
             if (single.endsWith(";") && single.contains("=")) return true
         }
 
-        val codeLineRegex = Regex(
-            """^(?:def |class |fun |val |var |import |from |return |if\s*\(|for\s*\(|while\s*\(|public |private |const |let |function |#include|print\(|println\(|console\.log|//|/\*|\{|\}|\[|\]|<\?|\w+\s*=\s*[\{\['"\d])""",
-        )
         val codeLineCount = lines.count { line ->
-            codeLineRegex.containsMatchIn(line) || line.endsWith(";") || line.endsWith("{")
+            CODE_LINE_REGEX.containsMatchIn(line) || line.endsWith(";") || line.endsWith("{")
         }
         if (lines.size >= 2 && codeLineCount.toFloat() / lines.size >= 0.45f) {
             return true
@@ -1326,6 +1326,14 @@ object OfflineNaturalEngine {
         }
         if (lower.startsWith("good night") || lower.startsWith("goodnight")) {
             return "Good night, $ownerTitle. Rest well — I will keep things quiet until you need me."
+        }
+        if (lower.contains("what are you doing") ||
+            lower.contains("what are u doing") ||
+            lower.contains("whatcha doing") ||
+            lower.contains("what you doing") ||
+            norm == "wyd"
+        ) {
+            return "Standing by quietly in the background, keeping an eye on your systems and ready whenever you call, $ownerTitle. What can I handle for you?"
         }
         if (lower.contains("how are you") ||
             lower.contains("how's it going") ||

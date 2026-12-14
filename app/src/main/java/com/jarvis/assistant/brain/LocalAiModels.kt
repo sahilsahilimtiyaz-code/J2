@@ -2059,12 +2059,14 @@ class LocalLlmProvider(
                             if (ev is LlmEvent.TextDelta) bufferedText.append(ev.text)
                         }
                     }
-                    val cleaned = verifyOrKeep(
-                        NaturalResponseSanitizer.sanitizeModelOutput(
-                            bufferedText.toString(),
-                            allowCode = allowCode,
-                        ),
-                    )
+                    val cleaned = runCatching {
+                        verifyOrKeep(
+                            NaturalResponseSanitizer.sanitizeModelOutput(
+                                bufferedText.toString(),
+                                allowCode = allowCode,
+                            ),
+                        )
+                    }.getOrDefault("")
                     if (cleaned.isNotBlank()) {
                         streamWords(cleaned)
                         emit(LlmEvent.Done)
@@ -2074,21 +2076,25 @@ class LocalLlmProvider(
 
                 // 3b. Real On-Device GGUF Native Inference (`llama.cpp` ARM64 via OnDeviceGgufEngine)
                 if (modelFile != null && modelFile.exists() && ggufInfo?.valid == true) {
-                    val nativeRaw = OnDeviceGgufEngine.generateReply(
-                        modelFile = modelFile,
-                        systemPrompt = compactSystem,
-                        userPrompt = userText,
-                        maxTokens = request.maxTokens.coerceIn(128, 384),
-                        threads = recommendedThreadsProvider(),
-                        contextSize = 2048,
-                        modelId = readySpec.id,
-                    )
-                    var cleaned = verifyOrKeep(
-                        NaturalResponseSanitizer.sanitizeModelOutput(
-                            nativeRaw.orEmpty(),
-                            allowCode = allowCode,
-                        ),
-                    )
+                    val nativeRaw = runCatching {
+                        OnDeviceGgufEngine.generateReply(
+                            modelFile = modelFile,
+                            systemPrompt = compactSystem,
+                            userPrompt = userText,
+                            maxTokens = request.maxTokens.coerceIn(128, 384),
+                            threads = recommendedThreadsProvider(),
+                            contextSize = 2048,
+                            modelId = readySpec.id,
+                        )
+                    }.getOrNull()
+                    var cleaned = runCatching {
+                        verifyOrKeep(
+                            NaturalResponseSanitizer.sanitizeModelOutput(
+                                nativeRaw.orEmpty(),
+                                allowCode = allowCode,
+                            ),
+                        )
+                    }.getOrDefault("")
                     // Some GGUF Jinja chat templates (e.g. Gemma 3 / small instruct tunes) fail or emit
                     // template/syntax artifacts when given a system role; retry once with a clean user-only turn.
                     if (cleaned.isBlank()) {
@@ -2097,21 +2103,25 @@ class LocalLlmProvider(
                         } else {
                             "Answer clearly in 2 brief sentences of plain English: $userText"
                         }
-                        val retryRaw = OnDeviceGgufEngine.generateReply(
-                            modelFile = modelFile,
-                            systemPrompt = "",
-                            userPrompt = plainRetryPrompt,
-                            maxTokens = request.maxTokens.coerceIn(128, 320),
-                            threads = recommendedThreadsProvider(),
-                            contextSize = 2048,
-                            modelId = readySpec.id,
-                        )
-                        cleaned = verifyOrKeep(
-                            NaturalResponseSanitizer.sanitizeModelOutput(
-                                retryRaw.orEmpty(),
-                                allowCode = allowCode,
-                            ),
-                        )
+                        val retryRaw = runCatching {
+                            OnDeviceGgufEngine.generateReply(
+                                modelFile = modelFile,
+                                systemPrompt = "",
+                                userPrompt = plainRetryPrompt,
+                                maxTokens = request.maxTokens.coerceIn(128, 320),
+                                threads = recommendedThreadsProvider(),
+                                contextSize = 2048,
+                                modelId = readySpec.id,
+                            )
+                        }.getOrNull()
+                        cleaned = runCatching {
+                            verifyOrKeep(
+                                NaturalResponseSanitizer.sanitizeModelOutput(
+                                    retryRaw.orEmpty(),
+                                    allowCode = allowCode,
+                                ),
+                            )
+                        }.getOrDefault("")
                     }
                     if (cleaned.isNotBlank()) {
                         streamWords(cleaned)

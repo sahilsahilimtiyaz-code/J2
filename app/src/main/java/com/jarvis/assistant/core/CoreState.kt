@@ -89,6 +89,10 @@ data class CoreState(
     val spokenCaption: String? = null,
     /** True when the microphone is actively locked for a listening session. */
     val micLocked: Boolean = false,
+    /** True while passively listening for the wake word in the background. */
+    val wakeWordArmed: Boolean = false,
+    /** True as soon as the wake word has been detected in the live partial utterance. */
+    val wakeWordHeard: Boolean = false,
     /** Live microphone state machine and diagnostic telemetry. */
     val micDiagnostics: com.jarvis.assistant.voice.MicrophoneDiagnostics =
         com.jarvis.assistant.voice.MicrophoneDiagnostics(),

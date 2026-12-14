@@ -330,5 +330,69 @@ class OfflineNaturalEngineTest {
 
         val fact = ask("Tell me a fun fact")
         assertNaturalProseOnly(fact)
+
+        val hiReply = ask("hi")
+        assertNaturalProseOnly(hiReply)
+        assertFalse("Must never contain PatternSyntaxException: $hiReply", hiReply.contains("regexp", ignoreCase = true))
+    }
+
+    @Test
+    fun sanitizer_regexes_follow_strict_android_icu_escaping() {
+        val regexFields = NaturalResponseSanitizer::class.java.declaredFields
+            .filter { Regex::class.java.isAssignableFrom(it.type) }
+        assertTrue("Expected compiled Regex fields on NaturalResponseSanitizer", regexFields.isNotEmpty())
+
+        for (field in regexFields) {
+            field.isAccessible = true
+            val pat = (field.get(NaturalResponseSanitizer) as Regex).pattern
+            var inCc = false
+            var i = 0
+            while (i < pat.length) {
+                val c = pat[i]
+                if (c == '\\') {
+                    // Skip escaped char or \p{...} property block
+                    if (i + 1 < pat.length && (pat[i + 1] == 'p' || pat[i + 1] == 'P') && i + 2 < pat.length && pat[i + 2] == '{') {
+                        val close = pat.indexOf('}', i + 3)
+                        assertTrue("Unclosed \\p{...} in ${field.name}: $pat", close > i)
+                        i = close + 1
+                        continue
+                    }
+                    i += 2
+                    continue
+                }
+                if (inCc) {
+                    if (c == ']') {
+                        inCc = false
+                    } else {
+                        assertFalse(
+                            "Android ICU forbids unescaped '$c' inside [...] in ${field.name} at index $i: $pat",
+                            c == '{' || c == '}' || c == '[',
+                        )
+                    }
+                } else {
+                    when (c) {
+                        '[' -> {
+                            inCc = true
+                            if (i + 1 < pat.length && pat[i + 1] == '^') i++
+                            if (i + 1 < pat.length && pat[i + 1] == ']') i++
+                        }
+                        '{' -> {
+                            val quantifier = Regex("""^\{\d+(?:,\d*)?\}""").find(pat.substring(i))
+                            assertNotNull(
+                                "Android ICU forbids unescaped '{' outside quantifier in ${field.name} at index $i: $pat",
+                                quantifier,
+                            )
+                            i += quantifier!!.value.length
+                            continue
+                        }
+                        '}' -> {
+                            throw AssertionError("Android ICU forbids unescaped '}' outside quantifier in ${field.name} at index $i: $pat")
+                        }
+                    }
+                }
+                i++
+            }
+            assertFalse("Unclosed '[' in ${field.name}: $pat", inCc)
+        }
     }
 }

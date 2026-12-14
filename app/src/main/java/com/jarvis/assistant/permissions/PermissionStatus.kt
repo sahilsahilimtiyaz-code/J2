@@ -25,6 +25,7 @@ data class PermissionSummary(
     val serviceRunning: Boolean = false,
     val backgroundListeningWanted: Boolean = false,
     val defaultAssistant: Boolean = false,
+    val overlay: Boolean = false,
 )
 
 object PermissionStatus {
@@ -49,7 +50,19 @@ object PermissionStatus {
                 ?.isIgnoringBatteryOptimizations(context.packageName) ?: false,
             serviceRunning = JarvisListeningService.isRunning,
             defaultAssistant = isDefaultAssistant,
+            overlay = Settings.canDrawOverlays(context),
         )
+    }
+
+    fun canDrawOverlays(context: Context): Boolean = Settings.canDrawOverlays(context)
+
+    fun openOverlaySettings(context: Context) {
+        val direct = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${context.packageName}"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val opened = runCatching { context.startActivity(direct) }.isSuccess
+        if (!opened) openAppDetails(context)
     }
 
     fun openDefaultAssistantSettings(context: Context) {

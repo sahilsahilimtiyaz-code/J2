@@ -260,6 +260,26 @@ fun BackgroundVoiceCard(
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(
+                    checked = state.floatingHudActive,
+                    onCheckedChange = { viewModel.toggleFloatingHud() },
+                )
+                Spacer(Modifier.width(8.dp))
+                Column {
+                    Text("Floating HUD Window over other apps", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = if (state.floatingHudActive) {
+                            "Active over other apps. Say “$wakeWord, what are you doing now?” anytime."
+                        } else {
+                            "Floats a sleek Arc Reactor orb & expandable glass card while listening hands-free."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(
                     checked = state.settings.persona.autonomousThoughtsEnabled,
                     onCheckedChange = viewModel::setAutonomousThoughtsEnabled,
                 )

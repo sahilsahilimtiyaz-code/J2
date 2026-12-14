@@ -23,6 +23,18 @@ object WakeWord {
 
     private val LEADING_FILLER = listOf("hey", "hi", "ok", "okay", "yo", "oi", "hello")
 
+    private val DEFAULT_JARVIS_VARIANTS = listOf(
+        listOf("jarvis"),
+        listOf("j.a.r.v.i.s"),
+        listOf("j", "a", "r", "v", "i", "s"),
+        listOf("jervis"),
+        listOf("jarvish"),
+        listOf("jarvas"),
+        listOf("jarvus"),
+        listOf("jarvice"),
+        listOf("jarvez"),
+    )
+
     fun parse(
         text: String,
         wakeWord: String = "jarvis",
@@ -32,23 +44,28 @@ object WakeWord {
         if (trimmed.isEmpty()) return Result(false, "", false)
 
         val lower = trimmed.lowercase(Locale.UK)
-        val words = wakeWord.trim().lowercase(Locale.UK)
-            .ifBlank { "jarvis" }
-            .split(' ')
-            .filter { it.isNotBlank() }
+        val normalizedWake = wakeWord.trim().lowercase(Locale.UK).ifBlank { "jarvis" }
+        val primaryWords = normalizedWake.split(' ').filter { it.isNotBlank() }
 
-        val index = indexOfPhrase(lower, words)
-        if (index >= 0) {
-            val afterIndex = index + words.sumOf { it.length } + (words.size - 1)
-            val command = trimmed
-                .substring(afterIndex.coerceAtMost(trimmed.length))
-                .trimStart(' ', ',', '.', ':', ';', '-', '!', '?')
-                .trim()
-            return Result(
-                addressed = true,
-                command = command,
-                summonsOnly = command.none { it.isLetterOrDigit() },
-            )
+        val candidatePhrases = if (normalizedWake == "jarvis") {
+            DEFAULT_JARVIS_VARIANTS
+        } else {
+            listOf(primaryWords)
+        }
+
+        for (phrase in candidatePhrases) {
+            val matchEnd = findPhraseEndIndex(lower, phrase)
+            if (matchEnd >= 0) {
+                val command = trimmed
+                    .substring(matchEnd.coerceAtMost(trimmed.length))
+                    .trimStart(' ', ',', '.', ':', ';', '-', '!', '?')
+                    .trim()
+                return Result(
+                    addressed = true,
+                    command = command,
+                    summonsOnly = command.none { it.isLetterOrDigit() },
+                )
+            }
         }
 
         // Also accept the wake word at the very start after filler, e.g.
@@ -84,8 +101,8 @@ object WakeWord {
         return result.trim()
     }
 
-    /** Index of the first whole-word occurrence of the phrase, or -1. */
-    private fun indexOfPhrase(haystack: String, phrase: List<String>): Int {
+    /** Exclusive end index of the first whole-word occurrence of the phrase, or -1. */
+    private fun findPhraseEndIndex(haystack: String, phrase: List<String>): Int {
         if (phrase.isEmpty()) return -1
         var from = 0
         while (from <= haystack.length) {
@@ -108,7 +125,7 @@ object WakeWord {
                 cursor += word.length
             }
             val afterOk = cursor >= haystack.length || !haystack[cursor].isLetterOrDigit()
-            if (matched && afterOk) return found
+            if (matched && afterOk) return cursor
             from = found + 1
         }
         return -1

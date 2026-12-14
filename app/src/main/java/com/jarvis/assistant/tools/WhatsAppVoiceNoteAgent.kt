@@ -60,7 +60,7 @@ object WhatsAppVoiceNotes {
             .replace(Regex("`[^`]*`"), " ")
             .replace(Regex("https?://\\S+"), " a link ")
             .replace(Regex("www\\.\\S+"), " a link ")
-            .replace(Regex("[*_#>|~\\[\\]{}]"), " ")
+            .replace(Regex("[*_#>|~\\[\\]\\{\\}]"), " ")
             .replace(Regex("[\\p{So}\\p{Sk}\\uFE0F]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()

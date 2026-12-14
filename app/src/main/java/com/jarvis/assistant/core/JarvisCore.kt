@@ -322,7 +322,25 @@ class JarvisCore private constructor(context: Context) : MemoryBridge, ScreenAcc
         }
     }
 
+    @Volatile
+    private var bypassWakeWordForNextTurn: Boolean = false
+
     fun startManualListening() {
+        bypassWakeWordForNextTurn = true
+        if (hotMicJob?.isActive == true && !_state.value.generating) {
+            if (_state.value.speaking) {
+                interruptSpeech()
+            }
+            _state.update {
+                it.copy(
+                    listening = true,
+                    wakeWordArmed = false,
+                    wakeWordHeard = true,
+                    error = null,
+                )
+            }
+            return
+        }
         startListening(reason = "User tapped microphone button")
     }
 
@@ -768,8 +786,24 @@ class JarvisCore private constructor(context: Context) : MemoryBridge, ScreenAcc
                 stopListening(reason = "App backgrounded / UI hidden", stopBackgroundService = false)
             } else {
                 _state.update {
-                    it.copy(listening = false, audioLevel = 0f, micLocked = false)
+                    it.copy(
+                        listening = false,
+                        wakeWordArmed = false,
+                        wakeWordHeard = false,
+                        audioLevel = 0f,
+                        micLocked = false,
+                    )
                 }
+            }
+        } else if (isPassiveWakeMode() && !_state.value.generating && !_state.value.speaking) {
+            _state.update {
+                it.copy(
+                    listening = false,
+                    wakeWordArmed = true,
+                    wakeWordHeard = false,
+                    partialTranscript = "",
+                    audioLevel = 0f,
+                )
             }
         }
     }
@@ -983,6 +1017,7 @@ class JarvisCore private constructor(context: Context) : MemoryBridge, ScreenAcc
 
     /** A short answer to being summoned by name, with a fresh greeting after a gap. */
     private fun summon() {
+        bypassWakeWordForNextTurn = true
         val current = settings.value
         val title = current.profile.title.ifBlank { "sir" }
         val sinceGreeting = System.currentTimeMillis() - current.persona.lastGreetingAt
@@ -1261,17 +1296,31 @@ class JarvisCore private constructor(context: Context) : MemoryBridge, ScreenAcc
             }
             return true
         }
-        if (lowerTrim.contains("floating orb") || lowerTrim.contains("floating hud") || lowerTrim.contains("hud bubble")) {
-            val enable = !lowerTrim.contains("disable") && !lowerTrim.contains("close") && !lowerTrim.contains("stop") && !lowerTrim.contains("off")
-            if (enable) {
-                com.jarvis.assistant.service.JarvisFloatingHudService.start(appContext)
+        if (lowerTrim.contains("floating orb") ||
+            lowerTrim.contains("floating hud") ||
+            lowerTrim.contains("floating window") ||
+            lowerTrim.contains("floating assistant") ||
+            lowerTrim.contains("hud bubble")
+        ) {
+            val enable = !lowerTrim.contains("disable") &&
+                !lowerTrim.contains("close") &&
+                !lowerTrim.contains("stop") &&
+                !lowerTrim.contains("hide") &&
+                !lowerTrim.contains("off")
+            val reply = if (enable) {
+                val started = com.jarvis.assistant.service.JarvisFloatingHudService.start(
+                    appContext,
+                    enableBackgroundListening = true,
+                )
+                if (started) {
+                    "Floating Arc Reactor HUD deployed and listening in the background, $ownerTitle."
+                } else {
+                    com.jarvis.assistant.permissions.PermissionStatus.openOverlaySettings(appContext)
+                    "Please allow Display over other apps for Jarvis, $ownerTitle, then deploy the floating window again."
+                }
             } else {
                 com.jarvis.assistant.service.JarvisFloatingHudService.stop(appContext)
-            }
-            val reply = if (enable) {
-                "Floating Arc Reactor bubble deployed, $ownerTitle."
-            } else {
-                "Floating Arc Reactor bubble retracted, $ownerTitle."
+                "Floating Arc Reactor HUD retracted, $ownerTitle."
             }
             _state.update { state ->
                 state.copy(
@@ -2379,7 +2428,7 @@ class JarvisCore private constructor(context: Context) : MemoryBridge, ScreenAcc
         }
     }
 
-    private fun interruptSpeech() {
+    internal fun interruptSpeech() {
         synchronized(speechLock) {
             speechJob?.cancel()
             speechJob = null
@@ -2547,6 +2596,14 @@ class JarvisCore private constructor(context: Context) : MemoryBridge, ScreenAcc
             !userPausedMic &&
             (uiVisible || serviceActive)
 
+    /** True while the recognizer is waiting passively in the background for the wake word. */
+    private fun isPassiveWakeMode(): Boolean =
+        !uiVisible &&
+            serviceActive &&
+            settings.value.voice.requireWakeWord &&
+            !bypassWakeWordForNextTurn &&
+            !_conversationMode.value
+
     /**
      * Single long-lived microphone session. The AudioRecord anchor opens once and
      * stays open; recognition pauses while Jarvis thinks or speaks and re-arms
@@ -2570,9 +2627,12 @@ class JarvisCore private constructor(context: Context) : MemoryBridge, ScreenAcc
         micStateMachine.tryBeginSession(reason)
 
         hotMicJob = scope.launch {
+            val initialPassive = isPassiveWakeMode()
             _state.update {
                 it.copy(
-                    listening = true,
+                    listening = !initialPassive,
+                    wakeWordArmed = initialPassive,
+                    wakeWordHeard = false,
                     micLocked = true,
                     partialTranscript = "",
                     audioLevel = 0f,
@@ -2595,6 +2655,15 @@ class JarvisCore private constructor(context: Context) : MemoryBridge, ScreenAcc
                     micStateMachine.setHotHold(true, "Continuous voice link")
                     micStateMachine.tryBeginSession("Continuous voice link re-arm")
 
+                    val passiveNow = isPassiveWakeMode()
+                    _state.update {
+                        it.copy(
+                            listening = !passiveNow,
+                            wakeWordArmed = passiveNow,
+                            wakeWordHeard = false,
+                        )
+                    }
+
                     var captured: String? = null
                     var fatal = false
                     try {
@@ -2602,23 +2671,52 @@ class JarvisCore private constructor(context: Context) : MemoryBridge, ScreenAcc
                             when (event) {
                                 is SttEvent.Partial -> {
                                     if (!_state.value.speaking && !_state.value.generating && !isLikelyTtsEcho(event.text)) {
-                                        _state.update { it.copy(listening = true, partialTranscript = event.text) }
+                                        if (isPassiveWakeMode()) {
+                                            val voice = settings.value.voice
+                                            val parsed = WakeWord.parse(event.text, voice.wakeWord, true)
+                                            if (parsed.addressed) {
+                                                _state.update {
+                                                    it.copy(
+                                                        listening = true,
+                                                        wakeWordArmed = true,
+                                                        wakeWordHeard = true,
+                                                        partialTranscript = parsed.command.ifBlank { event.text },
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            _state.update {
+                                                it.copy(
+                                                    listening = true,
+                                                    wakeWordArmed = false,
+                                                    partialTranscript = event.text,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 
                                 is SttEvent.Rms -> {
                                     if (!_state.value.speaking) {
-                                        _state.update { it.copy(audioLevel = event.level) }
+                                        val level = if (isPassiveWakeMode() && !_state.value.wakeWordHeard) {
+                                            (event.level * 0.45f).coerceIn(0f, 0.45f)
+                                        } else {
+                                            event.level
+                                        }
+                                        _state.update { it.copy(audioLevel = level) }
                                     }
                                 }
 
                                 is SttEvent.Final -> {
+                                    val stillPassive = isPassiveWakeMode()
                                     _state.update {
                                         it.copy(
                                             partialTranscript = "",
                                             audioLevel = 0f,
                                             micLocked = true,
-                                            listening = true,
+                                            listening = !stillPassive,
+                                            wakeWordArmed = stillPassive,
+                                            wakeWordHeard = false,
                                         )
                                     }
                                     if (event.text.isNotBlank()) captured = event.text
@@ -2657,6 +2755,7 @@ class JarvisCore private constructor(context: Context) : MemoryBridge, ScreenAcc
                 }
             } finally {
                 val stillLive = shouldHoldHotMic()
+                val passiveAfter = stillLive && isPassiveWakeMode()
                 if (!stillLive) {
                     micStateMachine.setHotHold(false, "Continuous voice link ended")
                     sttEngine.forceDestroyActive("Continuous voice link ended", releaseLiveAnchor = true)
@@ -2664,7 +2763,9 @@ class JarvisCore private constructor(context: Context) : MemoryBridge, ScreenAcc
                 }
                 _state.update {
                     it.copy(
-                        listening = stillLive,
+                        listening = stillLive && !passiveAfter,
+                        wakeWordArmed = passiveAfter,
+                        wakeWordHeard = false,
                         micLocked = stillLive,
                         partialTranscript = "",
                         audioLevel = 0f,
@@ -2676,7 +2777,9 @@ class JarvisCore private constructor(context: Context) : MemoryBridge, ScreenAcc
 
     private fun dispatchHotMicUtterance(text: String) {
         val voice = settings.value.voice
-        if (uiVisible || !voice.requireWakeWord || _conversationMode.value) {
+        val directCapture = uiVisible || !voice.requireWakeWord || _conversationMode.value || bypassWakeWordForNextTurn
+        if (directCapture) {
+            bypassWakeWordForNextTurn = false
             val parsed = WakeWord.parse(text, voice.wakeWord, false)
             if (parsed.summonsOnly) {
                 summon()
@@ -2890,6 +2993,7 @@ class JarvisCore private constructor(context: Context) : MemoryBridge, ScreenAcc
     ) {
         userPausedMic = true
         autoListenAllowed = false
+        bypassWakeWordForNextTurn = false
         micStateMachine.beginStopping(reason)
         hotMicJob?.cancel()
         hotMicJob = null
@@ -2902,6 +3006,8 @@ class JarvisCore private constructor(context: Context) : MemoryBridge, ScreenAcc
         _state.update {
             it.copy(
                 listening = false,
+                wakeWordArmed = false,
+                wakeWordHeard = false,
                 partialTranscript = "",
                 audioLevel = 0f,
                 micLocked = false,
