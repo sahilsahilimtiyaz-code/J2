@@ -395,4 +395,117 @@ class OfflineNaturalEngineTest {
             assertFalse("Unclosed '[' in ${field.name}: $pat", inCc)
         }
     }
+
+    @Test
+    fun casual_normalization_and_video_conversation_turns_stay_grounded_as_jarvis() {
+        // Stretched letters & chat slang normalize cleanly without mangling real double-letter words
+        assertEquals("hi", OfflineNaturalEngine.normalizeCasualInput("hiiiii"))
+        assertEquals("hello", OfflineNaturalEngine.normalizeCasualInput("hellooooo"))
+        assertEquals("hey", OfflineNaturalEngine.normalizeCasualInput("heyyyyy"))
+        assertEquals("hmm", OfflineNaturalEngine.normalizeCasualInput("hmmmm"))
+        assertEquals("what", OfflineNaturalEngine.normalizeCasualInput("whatttt?"))
+        assertEquals("how old are you", OfflineNaturalEngine.normalizeCasualInput("how old r uuu"))
+        assertEquals("what is your job", OfflineNaturalEngine.normalizeCasualInput("wat is ur job?"))
+        assertEquals("good sleep and cool coffee", OfflineNaturalEngine.normalizeCasualInput("good sleep and cool coffee"))
+
+        val provider = LocalLlmProvider(client = OkHttpClient(), downloadManager = null)
+        val config = ProviderConfig(
+            id = "local_lfm",
+            name = "Offline Local AI",
+            kind = ProviderKind.LOCAL_ON_DEVICE,
+            baseUrl = "local://on-device",
+            apiKey = "",
+            model = "lfm2_5_350m",
+        )
+
+        fun ask(prompt: String, prior: List<LlmMessage> = emptyList()): String = runBlocking {
+            val events = provider.stream(
+                ChatRequest(
+                    messages = listOf(LlmMessage.system("Preferred form of address: sir.\nOwner name: Alex.")) +
+                        prior +
+                        LlmMessage.user(prompt),
+                    tools = emptyList(),
+                ),
+                config,
+            ).toList()
+            events.filterIsInstance<LlmEvent.TextDelta>().joinToString("") { it.text }.trim()
+        }
+
+        // Exact turns from the user's screen recording on LFM2.5 350M
+        val jobReply = ask("what is your job")
+        assertNaturalProseOnly(jobReply)
+        assertTrue("Expected Jarvis assistant role, got: $jobReply", jobReply.contains("Jarvis", ignoreCase = true))
+        assertFalse("Must not use corporate client boilerplate: $jobReply", jobReply.contains("clients and myself", ignoreCase = true))
+
+        val hmmReply = ask("hmm", prior = listOf(LlmMessage.user("what is your job"), LlmMessage.assistant(jobReply)))
+        assertNaturalProseOnly(hmmReply)
+        assertFalse("Must never roleplay as British Army Officer: $hmmReply", hmmReply.contains("Officer", ignoreCase = true))
+        assertTrue("Expected calm wait reply, got: $hmmReply", hmmReply.contains("ready", ignoreCase = true) || hmmReply.contains("time", ignoreCase = true))
+
+        val whatReply = ask("what", prior = listOf(LlmMessage.user("hmm"), LlmMessage.assistant(hmmReply)))
+        assertNaturalProseOnly(whatReply)
+        assertFalse("Must never output dictionary essay for 'what': $whatReply", whatReply.contains("state of being", ignoreCase = true))
+        assertTrue("Expected clarification offer, got: $whatReply", whatReply.contains("clarify", ignoreCase = true) || whatReply.contains("help", ignoreCase = true))
+
+        val stretchedHi = ask("hiiiii")
+        assertNaturalProseOnly(stretchedHi)
+        assertFalse("Must never claim to be Sir Octavian: $stretchedHi", stretchedHi.contains("Octavian", ignoreCase = true))
+        assertTrue("Expected greeting, got: $stretchedHi", stretchedHi.contains("Good ", ignoreCase = true))
+
+        val ageReply = ask("how old r uuu")
+        assertNaturalProseOnly(ageReply)
+        assertFalse("Must never invent human age like 42: $ageReply", Regex("""\b\d+\s+years?\s+old\b""").containsMatchIn(ageReply))
+        assertTrue("Expected grounded AI age answer, got: $ageReply", ageReply.contains("AI", ignoreCase = true) || ageReply.contains("age", ignoreCase = true))
+    }
+
+    @Test
+    fun hallucination_guardrail_prompt_hygiene_and_prior_turn_isolation() {
+        val videoHallucinations = listOf(
+            "Sir, I'm glad we're discussing your profession. I'm the Sir, and I oversee the esteemed role of a British Army Officer.",
+            "Indeed, sir, I am Sir Octavian, and I am here to assist you with whatever you seek.",
+            "Well, sir, I've been through the years, and I'm 42 years old. It's a good age, if you ask me.",
+            "The term you've asked about, 'what?' generally refers to the state of being, encompassing actions, properties, and relations.",
+            "My position is dedicated to providing guidance to both my clients and myself.",
+        )
+        for (bad in videoHallucinations) {
+            assertTrue(
+                "Expected persona hallucination detector to flag: $bad",
+                NaturalResponseSanitizer.looksLikePersonaHallucination(bad, userText = "hmm"),
+            )
+        }
+        assertFalse(
+            NaturalResponseSanitizer.looksLikePersonaHallucination(
+                "Photosynthesis converts sunlight, water, and carbon dioxide into glucose and oxygen.",
+                userText = "Explain photosynthesis",
+            ),
+        )
+
+        // Compact GGUF prompt must never prime tiny models with Octavian / British butler / Address as sir
+        val compactPrompt = OnDeviceGgufEngine.buildCompactLocalSystemPrompt(
+            ownerName = "Octavian",
+            ownerTitle = "sir",
+            activeModeName = "Standard",
+            memoryHighlights = listOf("Creator is Octavian", "Prefers concise replies"),
+            userAskedForCode = false,
+        )
+        assertFalse("Tiny-model prompt must not leak Octavian: $compactPrompt", compactPrompt.contains("Octavian", ignoreCase = true))
+        assertFalse("Tiny-model prompt must not leak British butler roleplay: $compactPrompt", compactPrompt.contains("British", ignoreCase = true))
+        assertFalse("Tiny-model prompt must not leak butler roleplay: $compactPrompt", compactPrompt.contains("butler", ignoreCase = true))
+
+        // Prior turn hint must NOT bleed into unrelated short messages like 'hmm' or 'hiiiii'
+        val provider = LocalLlmProvider(client = OkHttpClient(), downloadManager = null)
+        val prior = listOf(LlmMessage.user("what is your job"), LlmMessage.assistant("I am Jarvis."))
+        assertEquals("", provider.buildPriorTurnHint(prior, "hmm"))
+        assertEquals("", provider.buildPriorTurnHint(prior, "hiiiii"))
+        assertEquals("", provider.buildPriorTurnHint(prior, "how old r uuu"))
+        assertEquals("", provider.buildPriorTurnHint(prior, "What is gravity?"))
+        assertTrue(provider.buildPriorTurnHint(prior, "tell me more").contains("what is your job"))
+        assertTrue(provider.buildPriorTurnHint(prior, "why?").contains("what is your job"))
+
+        // Ultra-small 350M models use low temperature & tight max-token cap
+        val lfmProfile = OnDeviceGgufEngine.samplingProfileForModel("lfm2_5_350m", "LFM2.5-350M-Q4_K_M.gguf")
+        val gemmaProfile = OnDeviceGgufEngine.samplingProfileForModel("gemma_3_1b", "gemma-3-1b-it-Q4_K_M.gguf")
+        assertTrue("350M model should use very low temp (<= 0.2f)", lfmProfile.temperature <= 0.2f)
+        assertTrue("350M model should cap maxTokens tighter than 1B+", lfmProfile.maxTokensCap < gemmaProfile.maxTokensCap)
+    }
 }

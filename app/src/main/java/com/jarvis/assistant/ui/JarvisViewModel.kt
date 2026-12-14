@@ -58,6 +58,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
+        viewModelScope.launch {
+            com.jarvis.assistant.service.JarvisFloatingHudService.isRunning.collect { running ->
+                _ui.update { it.copy(floatingHudActive = running) }
+            }
+        }
+
         // Ask the Octa-Jarvis site whether a newer build exists, shortly after launch
         // so the first screen has already settled when the popup appears.
         viewModelScope.launch {

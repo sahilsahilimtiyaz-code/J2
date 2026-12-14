@@ -694,3 +694,15 @@
 - **Android 14+ Foreground Service Safety (`AndroidManifest.xml`):** Declared `FOREGROUND_SERVICE_SPECIAL_USE` (`foregroundServiceType="specialUse|microphone"`) so `JarvisFloatingHudService` starts cleanly as a foreground service with fallback to `FOREGROUND_SERVICE_TYPE_SPECIAL_USE` if microphone FGS promotion is temporarily restricted, while automatically coordinating with `JarvisListeningService` when launched from the app.
 - **Passive Wake vs Direct Capture (`JarvisCore.kt`, `WakeWord.kt`, `FloatingHudStateMachine.kt`):** Added `wakeWordArmed`, `wakeWordHeard`, and `bypassWakeWordForNextTurn` so ambient audio in other apps (YouTube, Chrome, games) keeps the docked orb calm in `WAKE_ARMED` without false popups, while saying `"Jarvis, what are you doing now?"`, tapping the orb, or following up after `"Yes, sir?"` expands the floating card immediately, speaks the reply aloud, and auto-collapses after 6 seconds.
 
+
+## 2026-12-14 — Offline 350M GGUF Prompt Hygiene, Sampling Profile, Casual Normalization & Chat Card Layout
+
+- **Why `LFM2.5 350M` Hallucinated Fictional Personas (`"Sir Octavian"`, `"British Army Officer"`, `"42 years old"`):**
+  1. `OnDeviceGgufEngine.buildCompactLocalSystemPrompt` injected `"created by Octavian"`, `"Address the user as sir"`, and `"like a knowledgeable British butler"` into every 350M GGUF call; tiny 350M parameter models conflated those tokens into roleplaying as `"Sir Octavian"` / `"the Sir"` / `"a British Army Officer"` with a human age of `42`.
+  2. `LocalLlmProvider.buildPriorTurnHint` treated any message `<= 45` chars as a follow-up, leaking `"Previous topic: what is your job."` into unrelated short reactions (`"hmm"`, `"what"`, `"hiiiii"`).
+  3. Stretched letters and text-speak (`"hiiiii"`, `"how old r uuu"`) bypassed `JarvisCore.isGreetingOnly` and `OfflineNaturalEngine.tryAnswerDeterministic`, and `LlamaConfig` used `temperature = 0.35f` instead of Liquid AI's recommended `0.1–0.2` for LFM2.5-350M.
+- **Decisions:**
+  - Keep `buildCompactLocalSystemPrompt` minimal, factual, and free of roleplay/creator triggers; keep creator (`Octavian`), assistant role, age/AI nature, and short reactions grounded deterministically in `OfflineNaturalEngine.tryAnswerDeterministic`.
+  - Add `normalizeCasualInput` / `normalizeForModelPrompt`, model-size-aware sampling (`0.15f` / `160` max tokens for 350M–0.5B), strict follow-up detection in `buildPriorTurnHint`, and `NaturalResponseSanitizer.looksLikePersonaHallucination` post-inference filtering.
+  - Prioritize official `LiquidAI/LFM2.5-350M-GGUF` and `LiquidAI/LFM2.5-1.2B-Instruct-GGUF` download URLs ahead of `LFM2` mirrors while keeping local filenames unchanged so existing downloads remain valid.
+  - Constrain `HudPill` inside a weighted `Box` with `TextOverflow.Ellipsis` in `HomeScreen.MessageCard` and allocate `weight(1.35f)` to `Regenerate` so timestamps never wrap vertically and buttons never clip.

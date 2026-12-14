@@ -1039,7 +1039,8 @@ class JarvisCore private constructor(context: Context) : MemoryBridge, ScreenAcc
      * the agent loop or any tool.
      */
     private fun isGreetingOnly(raw: String): Boolean {
-        val clean = raw.lowercase(Locale.ROOT)
+        val normalized = com.jarvis.assistant.brain.OfflineNaturalEngine.normalizeCasualInput(raw)
+        val clean = normalized
             .filter { it.isLetterOrDigit() || it.isWhitespace() }
             .trim()
         if (clean.isEmpty()) return false

@@ -675,3 +675,16 @@
   - Added phonetic ASR wake-word variants (`jervis`, `jarvish`, `j.a.r.v.i.s`, etc.) and natural offline conversational response for `"what are you doing now"`.
   - Added `FloatingHudStateMachineTest.kt` (10 unit tests covering edge snap, vertical clamping, dismiss dock, auto-expand/collapse rules, wake-word parsing, and offline status reply); verified `gradle testDebugUnitTest assembleDebug --no-daemon` green and synced `.build-outputs/app-debug.apk`.
 
+
+## 2026-12-14 — Offline Local AI (LFM2.5 350M) Hallucination Root-Cause Fix & Chat Card UI Polish
+
+- [x] **Eliminated Tiny-Model Persona Hallucinations (`OnDeviceGgufEngine.kt`, `LocalAiModels.kt`, `OfflineNaturalEngine.kt`, `JarvisCore.kt`):**
+  - Removed identity/roleplay triggers (`"created by Octavian"`, `"British butler"`, `"Address the user as sir"`) from `OnDeviceGgufEngine.buildCompactLocalSystemPrompt` so 350M–1B GGUF models never confuse themselves as `"Sir Octavian"`, `"the Sir"`, `"a British Army Officer"`, or invent human ages (`"42 years old"`).
+  - Lowered `LlamaConfig` sampling noise for ultra-small `350M`–`0.5B` models (`temperature = 0.15f`, `topP = 0.80f`, `topK = 24`, `maxTokensCap = 160`, matching Liquid AI's official LFM2.5-350M guidance) and prioritized official `LiquidAI/LFM2.5-350M-GGUF` and `LiquidAI/LFM2.5-1.2B-Instruct-GGUF` mirrors ahead of LFM2 fallbacks.
+  - Fixed `LocalLlmProvider.buildPriorTurnHint` so unrelated short messages (`"hmm"`, `"hiiiii"`, `"how old r uuu"`) no longer inherit the previous turn's topic.
+  - Added `OfflineNaturalEngine.normalizeCasualInput` & `normalizeForModelPrompt` (normalizing stretched letters like `"hiiiii"`, `"hmmmm"`, `"whatttt"` and chat slang like `"how old r uuu"`, `"wat is ur job"`, `"wyd"`, `"wdym"` while preserving double-letter words like `"good"`, `"cool"`, `"sleep"`), wired into `JarvisCore.isGreetingOnly`, `OfflineNaturalEngine.tryAnswerDeterministic`, and GGUF prompts.
+  - Added deterministic grounding for assistant role/job, age/human-nature questions, and short conversational reactions (`"hmm"`, `"what"`, `"ok"`, `"lol"`, `"bro"`), plus post-inference `NaturalResponseSanitizer.looksLikePersonaHallucination` guardrails.
+- [x] **Chat Card Layout Polish (`HomeScreen.kt`, `Hud.kt`):**
+  - Fixed vertical timestamp wrapping (`1\n4\n:\n4\n4`) by placing the provider `HudPill` inside a weighted `Box` with `TextOverflow.Ellipsis` and setting `maxLines = 1, softWrap = false` on `"J.A.R.V.I.S."` and the timestamp.
+  - Fixed `Regenerate` button text clipping (`Regenera`) by allocating `weight(1.35f)` to `Regenerate` and tightening pill spacing.
+- [x] **Verification:** Added regression tests in `OfflineNaturalEngineTest.kt`, passed full `gradle testDebugUnitTest assembleDebug --no-daemon`, synced `.build-outputs/app-debug.apk`, and verified `compile_applet` + `lint_applet`.

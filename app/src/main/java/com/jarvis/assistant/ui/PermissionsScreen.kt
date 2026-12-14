@@ -268,6 +268,17 @@ fun PermissionsScreen(
 
                 item {
                     PermissionRow(
+                        title = "Display over other apps (Floating Window)",
+                        granted = permissions.overlay,
+                        explanation = "Lets the animated J.A.R.V.I.S. floating Arc Reactor orb and glass HUD card float over YouTube, Chrome, or any other app while listening in the background.",
+                        actionLabel = if (permissions.overlay) "Granted" else "Allow",
+                        actionEnabled = true,
+                        onClick = { PermissionStatus.openOverlaySettings(context) },
+                    )
+                }
+
+                item {
+                    PermissionRow(
                         title = "Default digital assistant",
                         granted = permissions.defaultAssistant,
                         explanation = "Set Jarvis as your Android Default Assistant so you can summon Jarvis by holding the Side Key (Power button) or swiping the screen corner.",

@@ -34,7 +34,45 @@ object OnDeviceGgufEngine {
     private var loadedThreads: Int = 0
 
     @Volatile
+    private var loadedTemperature: Float = -1f
+
+    @Volatile
     private var nativeUnavailable: Boolean = false
+
+    internal data class ModelSamplingProfile(
+        val temperature: Float,
+        val topP: Float,
+        val topK: Int,
+        val maxTokensCap: Int,
+    )
+
+    internal fun isUltraSmallModel(modelId: String, fileName: String = ""): Boolean {
+        val combined = "$modelId $fileName".lowercase()
+        return combined.contains("350m") ||
+            combined.contains("0.5b") ||
+            combined.contains("0_5b") ||
+            combined.contains("lfm2_5_350m")
+    }
+
+    internal fun samplingProfileForModel(modelId: String, fileName: String = ""): ModelSamplingProfile {
+        return if (isUltraSmallModel(modelId, fileName)) {
+            // Liquid AI recommends ~0.1–0.2 temperature for LFM2.5-350M so tiny models stay
+            // grounded and avoid drifting into fictional personas or hallucination spirals.
+            ModelSamplingProfile(
+                temperature = 0.15f,
+                topP = 0.80f,
+                topK = 24,
+                maxTokensCap = 160,
+            )
+        } else {
+            ModelSamplingProfile(
+                temperature = 0.25f,
+                topP = 0.85f,
+                topK = 28,
+                maxTokensCap = 288,
+            )
+        }
+    }
 
     fun isModelLoaded(): Boolean = loadedModel?.isLoaded == true
 
@@ -62,6 +100,9 @@ object OnDeviceGgufEngine {
         val cleanPrompt = userPrompt.trim()
         if (cleanPrompt.isBlank()) return null
 
+        val profile = samplingProfileForModel(modelId, modelFile.name)
+        val effectiveMaxTokens = maxTokens.coerceIn(48, profile.maxTokensCap)
+
         val effectiveSystem = if (isThinkingModel(modelId, modelFile.name) &&
             !systemPrompt.contains("/no_think")
         ) {
@@ -77,13 +118,14 @@ object OnDeviceGgufEngine {
                     modelFile = modelFile,
                     threads = safeThreads,
                     contextSize = safeContext,
+                    profile = profile,
                 ) ?: return@withLock null
 
                 val result = Llama.complete(
                     model = model,
                     prompt = cleanPrompt,
                     systemPrompt = effectiveSystem,
-                    maxTokens = maxTokens.coerceIn(64, 512),
+                    maxTokens = effectiveMaxTokens,
                 )
                 result.text.trim().takeIf { it.isNotBlank() }
             } catch (e: UnsatisfiedLinkError) {
@@ -112,9 +154,13 @@ object OnDeviceGgufEngine {
      * Builds a compact, positive natural-language system prompt optimized for small
      * 350M–1.7B quantized GGUF models.
      *
-     * Avoids negative-priming tokens ("Python", "JSON", "code", "syntax") when prose
-     * is expected, because tiny models often attend to forbidden token names and emit
-     * code or SyntaxError snippets by association.
+     * Key design rules for tiny models:
+     * - Avoids negative-priming tokens ("Python", "JSON", "code", "syntax") when prose
+     *   is expected, because tiny models attend to forbidden token names by association.
+     * - Avoids roleplay/identity-confusion triggers ("British butler", "Octavian",
+     *   "Address the user as sir") inside the neural prompt, because 350M models conflate
+     *   them into calling themselves "Sir Octavian" or "a British Army Officer" and
+     *   inventing a human age. Creator/Jarvis identity is answered deterministically.
      */
     fun buildCompactLocalSystemPrompt(
         ownerName: String,
@@ -124,11 +170,9 @@ object OnDeviceGgufEngine {
         userAskedForCode: Boolean,
         priorTurnHint: String = "",
     ): String = buildString {
-        append("You are Jarvis, the calm, polite, intelligent personal AI assistant created by Octavian. ")
-        if (ownerName.isNotBlank()) {
-            append("You are speaking with $ownerName (address them as $ownerTitle). ")
-        } else {
-            append("Address the user as $ownerTitle. ")
+        append("You are Jarvis, an AI assistant on the user's Android phone. ")
+        if (ownerName.isNotBlank() && !ownerName.equals("Octavian", ignoreCase = true)) {
+            append("The user's name is $ownerName. ")
         }
         if (activeModeName.isNotBlank() && !activeModeName.equals("Standard", ignoreCase = true) &&
             !activeModeName.equals("Default", ignoreCase = true)
@@ -139,14 +183,19 @@ object OnDeviceGgufEngine {
             append("Answer accurately and concisely, providing clean working examples only where asked. ")
         } else {
             append(
-                "Reply directly, accurately, and naturally in 2 to 4 brief sentences of clear conversational English prose. " +
-                    "Speak warmly and concisely like a knowledgeable British butler. ",
+                "Reply directly, factually, and concisely in 1 to 3 short sentences of clear conversational English prose. " +
+                    "Stay calm, helpful, and grounded. If a message is unclear, briefly ask what the user means. ",
             )
         }
         if (memoryHighlights.isNotEmpty()) {
-            append("Context about the user: ")
-            append(memoryHighlights.take(4).joinToString("; "))
-            append(". ")
+            val safeHighlights = memoryHighlights
+                .filterNot { it.contains("Octavian", ignoreCase = true) }
+                .take(3)
+            if (safeHighlights.isNotEmpty()) {
+                append("User context: ")
+                append(safeHighlights.joinToString("; "))
+                append(". ")
+            }
         }
         if (priorTurnHint.isNotBlank()) {
             append(priorTurnHint.trim())
@@ -166,6 +215,7 @@ object OnDeviceGgufEngine {
         loadedModel = null
         loadedModelPath = null
         loadedThreads = 0
+        loadedTemperature = -1f
         runCatching { Llama.releaseModel(current) }
     }
 
@@ -173,10 +223,16 @@ object OnDeviceGgufEngine {
         modelFile: File,
         threads: Int,
         contextSize: Int,
+        profile: ModelSamplingProfile,
     ): LlamaModel? {
         val path = modelFile.absolutePath
         val existing = loadedModel
-        if (existing != null && existing.isLoaded && loadedModelPath == path && loadedThreads == threads) {
+        if (existing != null &&
+            existing.isLoaded &&
+            loadedModelPath == path &&
+            loadedThreads == threads &&
+            loadedTemperature == profile.temperature
+        ) {
             return existing
         }
 
@@ -186,15 +242,16 @@ object OnDeviceGgufEngine {
             contextSize = contextSize,
             threads = threads,
             gpuLayers = 0,
-            temperature = 0.35f,
-            topP = 0.85f,
-            topK = 24,
+            temperature = profile.temperature,
+            topP = profile.topP,
+            topK = profile.topK,
             seed = -1,
         )
         val loaded = Llama.loadModel(modelPath = path, config = config)
         loadedModel = loaded
         loadedModelPath = path
         loadedThreads = threads
+        loadedTemperature = profile.temperature
         return loaded
     }
 
@@ -203,6 +260,7 @@ object OnDeviceGgufEngine {
         loadedModel = null
         loadedModelPath = null
         loadedThreads = 0
+        loadedTemperature = -1f
         if (current != null) {
             runCatching { Llama.releaseModel(current) }
         }

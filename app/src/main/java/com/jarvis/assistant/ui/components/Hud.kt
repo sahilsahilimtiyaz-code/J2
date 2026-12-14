@@ -147,6 +147,8 @@ fun HudPill(
             color = color,
             letterSpacing = 0.8.sp,
             maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

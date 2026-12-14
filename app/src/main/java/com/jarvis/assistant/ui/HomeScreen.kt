@@ -1822,16 +1822,28 @@ private fun MessageCard(
                         color = if (message.isError) JarvisPalette.Danger else JarvisPalette.Ice,
                         letterSpacing = 2.sp,
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
                     )
-                    Spacer(Modifier.weight(1f))
-                    if (message.providerName != null) {
-                        HudPill(text = message.providerName, color = JarvisPalette.CyanDim)
-                        Spacer(Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        if (message.providerName != null) {
+                            HudPill(
+                                text = message.providerName,
+                                color = JarvisPalette.CyanDim,
+                            )
+                        }
                     }
                     Text(
                         text = formatTime(message.createdAt),
                         style = MaterialTheme.typography.labelSmall,
                         color = JarvisPalette.TextDim.copy(alpha = 0.7f),
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
 
@@ -1918,25 +1930,25 @@ private fun MessageCard(
                     Spacer(Modifier.height(12.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         MessageActionPill(
                             glyph = HudGlyph.REFRESH,
                             label = "Regenerate",
                             onClick = onRetry,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1.35f),
                         )
                         MessageActionPill(
                             glyph = HudGlyph.COPY,
                             label = "Copy",
                             onClick = { copyToClipboard(context, message.text) },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(0.85f),
                         )
                         MessageActionPill(
                             glyph = HudGlyph.PLUS,
                             label = "More",
                             onClick = { onQuickPrompt("Elaborate further on your last point") },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(0.85f),
                         )
                     }
                 }
@@ -2028,7 +2040,7 @@ private fun MessageActionPill(
             .background(JarvisPalette.Deep.copy(alpha = 0.82f))
             .border(1.dp, JarvisPalette.Cyan.copy(alpha = 0.24f), shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2038,12 +2050,14 @@ private fun MessageActionPill(
             modifier = Modifier.size(13.dp),
             weight = 1.8.dp,
         )
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(4.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = JarvisPalette.Ice,
             maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

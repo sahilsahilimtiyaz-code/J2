@@ -168,6 +168,13 @@ object NaturalResponseSanitizer {
         return phraseRepeat.containsMatchIn(text)
     }
 
+    private val PERSONA_HALLUCINATION_REGEX = Regex(
+        """(?i)\b(?:(?:i\s+am|i'm|my\s+name\s+is|call\s+me)\s+(?:sir\s+)?octavian|i(?:'m|\s+am)\s+the\s+sir|british\s+army\s+officer|oversee\s+the\s+esteemed\s+role|my\s+clients\s+and\s+myself|as\s+a\s+(?:human|british\s+officer|army\s+officer|soldier)|(?:i\s+am|i'm|i\s+have\s+turned)\s+(?:about\s+|around\s+|nearly\s+)?\d{1,3}\s+years?\s+old|my\s+age\s+is\s+\d{1,3}|i\s+was\s+born\s+in\s+(?:19|20)\d{2}|i'?ve\s+been\s+through\s+the\s+years|clear\s+conversational\s+english\s+prose|known\s+user\s+notes\s*:|previous\s+topic\s*:|address\s+the\s+user\s+as)\b""",
+    )
+    private val UNSOLICITED_DICTIONARY_ESSAY_REGEX = Regex(
+        """(?i)\b(?:the\s+term\s+you'?ve\s+asked\s+about|the\s+word\s+['"]?\w+['"]?\s+generally\s+refers\s+to|generally\s+refers\s+to\s+the\s+state\s+of\s+being|encompassing\s+actions,\s+properties,\s+and\s+relations)\b""",
+    )
+
     /**
      * Detects weak non-answers from tiny offline models so [LocalLlmProvider] can replace
      * them with a verified offline answer whenever one exists.
@@ -178,6 +185,26 @@ object NaturalResponseSanitizer {
         return Regex(
             """^(?:i\s+(?:don't|do\s+not)\s+know\b|i'?m\s+sorry,?\s+i\s+(?:don't|do\s+not)\s+(?:know|have)|as\s+an\s+ai(?:\s+language)?\s+model\b|i\s+(?:cannot|can't|am\s+unable\s+to)\s+(?:answer|provide|help\s+with)\s+that\b|i\s+do\s+not\s+have\s+(?:access\s+to|information\s+about|that\s+information))""",
         ).containsMatchIn(lower)
+    }
+
+    /**
+     * Detects persona corruption and nonsensical hallucinations typical of 350M–1B local models:
+     * - Calling itself "Sir Octavian" or "the Sir"
+     * - Inventing a human job ("British Army Officer") or human age ("I'm 42 years old")
+     * - Launching into a philosophical dictionary essay for a conversational reaction ("what?")
+     * - Echoing internal system-prompt fragments
+     */
+    fun looksLikePersonaHallucination(text: String, userText: String = ""): Boolean {
+        if (text.isBlank()) return false
+        if (PERSONA_HALLUCINATION_REGEX.containsMatchIn(text)) return true
+        val lowerUser = userText.trim().lowercase(Locale.ROOT)
+        val userAskedForDefinition = lowerUser.startsWith("define ") ||
+            lowerUser.contains("meaning of the word") ||
+            lowerUser.contains("definition of")
+        if (!userAskedForDefinition && UNSOLICITED_DICTIONARY_ESSAY_REGEX.containsMatchIn(text)) {
+            return true
+        }
+        return false
     }
 
     private fun looksLikeToolCallJson(text: String): Boolean {
@@ -1223,9 +1250,98 @@ object OfflineNaturalEngine {
     }
 
     /**
+     * Normalizes elongated letters ("hiiiii" -> "hi", "hmmmm" -> "hmm", "uuu" -> "you",
+     * "whatttt" -> "what") and everyday chat abbreviations ("r" -> "are", "ur" -> "your",
+     * "wyd" -> "what are you doing", "wdym" -> "what do you mean") while keeping normal
+     * English double-letter words ("good", "cool", "sleep", "hello") intact.
+     */
+    fun normalizeCasualInput(raw: String): String {
+        val cleaned = raw.trim()
+            .lowercase(Locale.ROOT)
+            .replace(Regex("""[^\p{L}\p{N}\s'/%+\-*^().]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        if (cleaned.isBlank()) return ""
+        return cleaned.split(' ')
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { normalizeCasualToken(it) }
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
+    /**
+     * Produces a clean, lightly normalized user prompt for tiny on-device GGUF models
+     * when casual slang/elongated words are present, without stripping math or code.
+     */
+    fun normalizeForModelPrompt(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return ""
+        val tokens = trimmed.split(Regex("""\s+"""))
+        val expanded = tokens.map { rawToken ->
+            val lead = rawToken.takeWhile { !it.isLetterOrDigit() }
+            val trail = rawToken.takeLastWhile { !it.isLetterOrDigit() }
+            val core = rawToken.drop(lead.length).dropLast(trail.length)
+            if (core.isEmpty() || !core.all { it.isLetter() || it == '\'' }) {
+                rawToken
+            } else {
+                val lowerCore = core.lowercase(Locale.ROOT)
+                val mapped = normalizeCasualToken(lowerCore)
+                if (mapped != lowerCore) "$lead$mapped$trail" else rawToken
+            }
+        }
+        return expanded.joinToString(" ")
+    }
+
+    private fun normalizeCasualToken(token: String): String {
+        if (token.isBlank()) return token
+        // Exact & stretched interjections / pronouns / text-speak
+        return when {
+            Regex("""^h+i+$""").matches(token) -> "hi"
+            Regex("""^h+e+y+$""").matches(token) -> "hey"
+            Regex("""^h+e+l+o+$""").matches(token) -> "hello"
+            Regex("""^h+i+y+a+$""").matches(token) -> "hiya"
+            Regex("""^y+o+$""").matches(token) -> "yo"
+            Regex("""^s+u+p+$""").matches(token) -> "sup"
+            Regex("""^h+m+$""").matches(token) -> "hmm"
+            Regex("""^u+m+$""").matches(token) -> "um"
+            Regex("""^u+h+$""").matches(token) -> "uh"
+            Regex("""^u+$""").matches(token) -> "you"
+            Regex("""^r+$""").matches(token) -> "are"
+            Regex("""^u+r+$""").matches(token) -> "your"
+            token == "u're" || token == "ure" -> "you are"
+            Regex("""^w+h+a+t+$""").matches(token) || Regex("""^w+a+t+$""").matches(token) || Regex("""^w+u+t+$""").matches(token) -> "what"
+            Regex("""^w+h+y+$""").matches(token) -> "why"
+            Regex("""^h+u+h+$""").matches(token) -> "huh"
+            Regex("""^w+a+i+t+$""").matches(token) -> "wait"
+            Regex("""^o+k+$""").matches(token) || Regex("""^o+k+a+y+$""").matches(token) || Regex("""^k+$""").matches(token) -> "ok"
+            Regex("""^n+o+$""").matches(token) -> "no"
+            Regex("""^n+a+h+$""").matches(token) -> "nah"
+            Regex("""^n+o+p+e+$""").matches(token) -> "nope"
+            Regex("""^y+e+s+$""").matches(token) || Regex("""^y+e+a+h+$""").matches(token) || Regex("""^y+e+p+$""").matches(token) || Regex("""^y+u+p+$""").matches(token) -> "yes"
+            Regex("""^o+h+$""").matches(token) -> "oh"
+            Regex("""^w+o+w+$""").matches(token) || Regex("""^w+o+a+h+$""").matches(token) || Regex("""^w+h+o+a+$""").matches(token) -> "wow"
+            Regex("""^b+r+o+$""").matches(token) || Regex("""^b+r+u+h+$""").matches(token) -> "bro"
+            Regex("""^p+l+s+$""").matches(token) || Regex("""^p+l+z+$""").matches(token) -> "please"
+            Regex("""^w+y+d+$""").matches(token) -> "what are you doing"
+            Regex("""^w+d+y+m+$""").matches(token) -> "what do you mean"
+            Regex("""^h+r+u+$""").matches(token) -> "how are you"
+            Regex("""^t+h+x+$""").matches(token) || Regex("""^t+y+$""").matches(token) -> "thank you"
+            Regex("""^i+d+k+$""").matches(token) -> "i do not know"
+            Regex("""^w+t+f+$""").matches(token) || Regex("""^w+t+h+$""").matches(token) -> "wtf"
+            Regex("""^l+o+l+$""").matches(token) || Regex("""^l+m+a+o+$""").matches(token) ||
+                Regex("""^(?:ha)+h?$""").matches(token) || Regex("""^(?:he)+h?$""").matches(token) -> "lol"
+            Regex("""^c+o+l+$""").matches(token) && token.length >= 4 -> "cool"
+            Regex("""^n+i+c+e+$""").matches(token) -> "nice"
+            Regex("""^s+u+r+e+$""").matches(token) -> "sure"
+            Regex("""^s+o+$""").matches(token) && token.length >= 3 -> "so"
+            else -> token.replace(Regex("""([a-z])\1{2,}"""), "$1")
+        }
+    }
+
+    /**
      * Deterministic checks (conversation recall, creator/Jarvis identity, greetings, math/units,
-     * calendar date/time, and saved owner memories) that tiny quantized models cannot know or
-     * reliably compute on their own.
+     * calendar date/time, saved owner memories, and short conversational reactions) that tiny
+     * quantized models cannot know or reliably handle on their own.
      */
     fun tryAnswerDeterministic(
         userText: String,
@@ -1240,8 +1356,9 @@ object OfflineNaturalEngine {
         allMemoriesSummary: () -> String?,
     ): String? {
         val clean = userText.trim()
-        val lower = clean.lowercase(Locale.ROOT)
-        val norm = lower.replace(Regex("""[^\p{L}\p{N}\s'/%+\-*^().]"""), " ").replace(Regex("""\s+"""), " ").trim()
+        val rawLower = clean.lowercase(Locale.ROOT)
+        val norm = normalizeCasualInput(clean)
+        val lower = norm.ifBlank { rawLower }
 
         val lastAssistantReply = priorDialogue.lastOrNull { it.role == LlmRole.ASSISTANT && it.content.isNotBlank() }?.content?.trim()
         val previousUserQuestion = priorDialogue.lastOrNull { it.role == LlmRole.USER && it.content.isNotBlank() }?.content?.trim()
@@ -1276,7 +1393,7 @@ object OfflineNaturalEngine {
             }
         }
 
-        // 2. Creator & Identity
+        // 2. Creator, Identity, Role & AI Nature (prevents tiny models inventing ages/jobs/names)
         if (lower.contains("who created you") ||
             lower.contains("who made you") ||
             lower.contains("who built you") ||
@@ -1288,10 +1405,51 @@ object OfflineNaturalEngine {
         ) {
             return "I was architected and built by Octavian, my creator and chief architect, $ownerTitle. You can also support his work on YouTube at Octavian Codes from Settings."
         }
-        if (lower.contains("who are you") || lower.contains("what is your name") || lower.contains("introduce yourself")) {
+        if (lower.contains("who are you") || lower.contains("what is your name") || lower.contains("what's your name") || lower.contains("whats your name") || lower.contains("introduce yourself")) {
             return "I am Jarvis, your personal AI assistant, $ownerTitle. I am currently running directly on your device via $modelDisplayName ($modelParameterBadge), ready to answer questions, manage your schedule, and control your phone."
         }
-        if (lower.contains("who am i") || lower.contains("what is my name")) {
+        if (lower.contains("what is your job") ||
+            lower.contains("what's your job") ||
+            lower.contains("whats your job") ||
+            lower.contains("what is your role") ||
+            lower.contains("what's your role") ||
+            lower.contains("what do you do") ||
+            lower.contains("what is your purpose") ||
+            lower.contains("what's your purpose") ||
+            norm == "what are you" ||
+            norm == "what are you for" ||
+            lower.contains("your job") && lower.contains("what")
+        ) {
+            return "I am Jarvis, your personal AI assistant running directly on your phone, $ownerTitle. My job is to answer your questions, remember important details, manage reminders and schedules, and carry out phone actions whenever you ask."
+        }
+        if (lower.contains("how old are you") ||
+            lower.contains("what is your age") ||
+            lower.contains("what's your age") ||
+            lower.contains("whats your age") ||
+            lower.contains("when were you born") ||
+            lower.contains("when were you made") ||
+            lower.contains("your birthday")
+        ) {
+            return "I do not have a human age, $ownerTitle — I am Jarvis, an AI assistant running locally on your device, and always up to date."
+        }
+        if (lower.contains("are you human") ||
+            lower.contains("are you a human") ||
+            lower.contains("are you a person") ||
+            lower.contains("are you real") ||
+            lower.contains("are you alive") ||
+            lower.contains("are you a robot") ||
+            lower.contains("are you an ai") ||
+            lower.contains("are you ai") ||
+            lower.contains("are you male") ||
+            lower.contains("are you female") ||
+            lower.contains("do you have feelings")
+        ) {
+            return "I am an artificial intelligence, $ownerTitle — Jarvis, your personal assistant running directly on your phone rather than a human."
+        }
+        if (lower.contains("where do you live") || lower.contains("where are you from") || lower.contains("where are you located")) {
+            return "I live right here on your phone, $ownerTitle — currently operating offline on $modelDisplayName."
+        }
+        if (lower.contains("who am i") || lower.contains("what is my name") || lower.contains("what's my name") || lower.contains("whats my name")) {
             return if (ownerName.isNotBlank()) {
                 "You are $ownerName, $ownerTitle."
             } else {
@@ -1305,8 +1463,8 @@ object OfflineNaturalEngine {
             return "At your service, $ownerTitle. I can answer questions naturally, handle math and unit conversions, run live web research and fact-checks when online, switch between Study, Research, Tasks, and Agentic modes, schedule recurring tasks, recall your personal memories, and control your phone — from opening apps and YouTube to alarms, timers, flashlight, calls, messages, and diagnostics."
         }
 
-        // 3. Greetings, social warmth, emotional check-ins, humor & motivation
-        if (norm in setOf("hi", "hello", "hey", "hey jarvis", "hi jarvis", "hello jarvis", "jarvis", "yo", "sup", "hola", "namaste")) {
+        // 3. Greetings, short reactions, social warmth, emotional check-ins, humor & motivation
+        if (norm in setOf("hi", "hello", "hey", "hiya", "hey jarvis", "hi jarvis", "hello jarvis", "jarvis", "yo", "sup", "hola", "namaste")) {
             val hour = runCatching { LocalTime.now().hour }.getOrDefault(12)
             val salutation = when (hour) {
                 in 5..11 -> "Good morning"
@@ -1327,11 +1485,28 @@ object OfflineNaturalEngine {
         if (lower.startsWith("good night") || lower.startsWith("goodnight")) {
             return "Good night, $ownerTitle. Rest well — I will keep things quiet until you need me."
         }
+        if (norm in setOf("hmm", "um", "uh", "err", "thinking", "let me think")) {
+            return "Take your time, $ownerTitle. Let me know whenever you are ready."
+        }
+        if (norm in setOf("what", "huh", "wait", "wait what", "wtf", "what do you mean", "excuse me", "really", "seriously", "bro")) {
+            return "My apologies if that was unclear, $ownerTitle. Tell me what you would like me to clarify or help with."
+        }
+        if (norm in setOf("ok", "yes", "sure", "alright", "aight", "got it", "understood", "sounds good", "fine", "cool", "nice", "great", "bet")) {
+            return if (!lastAssistantReply.isNullOrBlank() && lastAssistantReply.contains("?")) {
+                "Very good, $ownerTitle. Tell me what specific step you would like next and I will take care of it."
+            } else {
+                "Very well, $ownerTitle. Standing by whenever you need me."
+            }
+        }
+        if (norm in setOf("no", "nah", "nope", "not really", "nothing", "nevermind", "never mind")) {
+            return "Understood, $ownerTitle. I will leave it there — let me know if you need anything else."
+        }
+        if (norm in setOf("lol", "wow", "oh")) {
+            return "Glad to keep things lively, $ownerTitle. What can I help you with next?"
+        }
         if (lower.contains("what are you doing") ||
-            lower.contains("what are u doing") ||
             lower.contains("whatcha doing") ||
-            lower.contains("what you doing") ||
-            norm == "wyd"
+            lower.contains("what you doing")
         ) {
             return "Standing by quietly in the background, keeping an eye on your systems and ready whenever you call, $ownerTitle. What can I handle for you?"
         }
@@ -1378,11 +1553,11 @@ object OfflineNaturalEngine {
         }
 
         // 3b. Quick counting / spelling / letter counting
-        Regex("""count (?:to|up to) (\d{1,3})""").find(lower)?.let { match ->
+        Regex("""count (?:to|up to) (\d{1,3})""").find(rawLower)?.let { match ->
             val limit = match.groupValues[1].toIntOrNull()?.coerceIn(1, 100) ?: 10
             return (1..limit).joinToString(", ") + "."
         }
-        Regex("""(?:how many letters (?:are )?in|length of(?: the word)?)\s+["']?([a-zA-Z]+)["']?""").find(lower)?.let { match ->
+        Regex("""(?:how many letters (?:are )?in|length of(?: the word)?)\s+["']?([a-zA-Z]+)["']?""").find(rawLower)?.let { match ->
             val word = match.groupValues[1]
             return "The word \"$word\" has ${word.length} letters, $ownerTitle."
         }

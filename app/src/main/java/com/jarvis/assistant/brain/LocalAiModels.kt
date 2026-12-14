@@ -137,6 +137,7 @@ object LocalModelCatalog {
             architecture = "LiquidAI LFM2.5",
             fileName = "LFM2.5-350M-Q4_K_M.gguf",
             downloadUrls = listOf(
+                "https://huggingface.co/LiquidAI/LFM2.5-350M-GGUF/resolve/main/LFM2.5-350M-Q4_K_M.gguf?download=true",
                 "https://huggingface.co/LiquidAI/LFM2-350M-GGUF/resolve/main/LFM2-350M-Q4_K_M.gguf?download=true",
                 "https://huggingface.co/bartowski/LiquidAI_LFM2-350M-GGUF/resolve/main/LiquidAI_LFM2-350M-Q4_K_M.gguf?download=true",
                 "https://huggingface.co/LiquidAI/LFM2-350M-GGUF/resolve/main/LFM2-350M-Q8_0.gguf?download=true",
@@ -184,6 +185,7 @@ object LocalModelCatalog {
             architecture = "LiquidAI LFM2.5 Instruct",
             fileName = "LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
             downloadUrls = listOf(
+                "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF/resolve/main/LFM2.5-1.2B-Instruct-Q4_K_M.gguf?download=true",
                 "https://huggingface.co/LiquidAI/LFM2-1.2B-GGUF/resolve/main/LFM2-1.2B-Q4_K_M.gguf?download=true",
                 "https://huggingface.co/bartowski/LiquidAI_LFM2-1.2B-GGUF/resolve/main/LiquidAI_LFM2-1.2B-Q4_K_M.gguf?download=true",
             ),
@@ -2013,10 +2015,18 @@ class LocalLlmProvider(
                     userAskedForCode = allowCode,
                     priorTurnHint = priorTurnHint,
                 )
+                val modelUserPrompt = if (allowCode) {
+                    userText
+                } else {
+                    OfflineNaturalEngine.normalizeForModelPrompt(userText).ifBlank { userText }
+                }
 
                 fun verifyOrKeep(cleaned: String): String {
                     if (cleaned.isBlank()) return ""
-                    if (!allowCode && NaturalResponseSanitizer.isUnhelpfulRefusal(cleaned)) {
+                    if (!allowCode &&
+                        (NaturalResponseSanitizer.isUnhelpfulRefusal(cleaned) ||
+                            NaturalResponseSanitizer.looksLikePersonaHallucination(cleaned, userText))
+                    ) {
                         val verified = OfflineNaturalEngine.tryAnswerVerified(
                             userText = userText,
                             ownerTitle = title,
@@ -2044,7 +2054,7 @@ class LocalLlmProvider(
                     val cleanRequest = ChatRequest(
                         messages = listOf(LlmMessage.system(compactSystem)) + recentDialogue,
                         tools = emptyList(),
-                        temperature = 0.35,
+                        temperature = 0.25,
                         maxTokens = request.maxTokens.coerceIn(128, 512),
                     )
                     val bufferedText = StringBuilder()
@@ -2080,8 +2090,8 @@ class LocalLlmProvider(
                         OnDeviceGgufEngine.generateReply(
                             modelFile = modelFile,
                             systemPrompt = compactSystem,
-                            userPrompt = userText,
-                            maxTokens = request.maxTokens.coerceIn(128, 384),
+                            userPrompt = modelUserPrompt,
+                            maxTokens = request.maxTokens.coerceIn(96, 384),
                             threads = recommendedThreadsProvider(),
                             contextSize = 2048,
                             modelId = readySpec.id,
@@ -2096,19 +2106,19 @@ class LocalLlmProvider(
                         )
                     }.getOrDefault("")
                     // Some GGUF Jinja chat templates (e.g. Gemma 3 / small instruct tunes) fail or emit
-                    // template/syntax artifacts when given a system role; retry once with a clean user-only turn.
+                    // template/syntax/persona artifacts when given a system role; retry once with a clean user-only turn.
                     if (cleaned.isBlank()) {
                         val plainRetryPrompt = if (allowCode) {
                             userText
                         } else {
-                            "Answer clearly in 2 brief sentences of plain English: $userText"
+                            "Answer this directly and factually in 1 or 2 plain sentences: $modelUserPrompt"
                         }
                         val retryRaw = runCatching {
                             OnDeviceGgufEngine.generateReply(
                                 modelFile = modelFile,
                                 systemPrompt = "",
                                 userPrompt = plainRetryPrompt,
-                                maxTokens = request.maxTokens.coerceIn(128, 320),
+                                maxTokens = request.maxTokens.coerceIn(96, 256),
                                 threads = recommendedThreadsProvider(),
                                 contextSize = 2048,
                                 modelId = readySpec.id,
@@ -2150,22 +2160,31 @@ class LocalLlmProvider(
         }
     }
 
-    private fun buildPriorTurnHint(priorDialogue: List<LlmMessage>, currentUserText: String): String {
-        val lower = currentUserText.trim().lowercase(Locale.ROOT)
-        val looksLikeFollowUp = currentUserText.length <= 45 ||
-            lower.startsWith("and ") ||
+    internal fun buildPriorTurnHint(priorDialogue: List<LlmMessage>, currentUserText: String): String {
+        val lower = OfflineNaturalEngine.normalizeCasualInput(currentUserText)
+        if (lower.isBlank()) return ""
+        // Only inject prior topic context when the user explicitly refers back to the previous turn.
+        // Never attach prior topics to unrelated short messages (which confuses 350M models).
+        val looksLikeFollowUp = lower.startsWith("and ") ||
             lower.startsWith("what about ") ||
             lower.startsWith("how about ") ||
-            lower.startsWith("why") ||
+            lower == "why" ||
+            lower.startsWith("why ") ||
             lower.contains("about that") ||
             lower.contains("about it") ||
+            lower.contains("of that") ||
+            lower.contains("of it") ||
             lower.contains("tell me more") ||
-            lower.contains("explain more")
+            lower.contains("explain more") ||
+            lower.contains("elaborate") ||
+            lower == "go on" ||
+            lower == "continue" ||
+            lower == "more"
         if (!looksLikeFollowUp) return ""
         val lastUser = priorDialogue.lastOrNull { it.role == LlmRole.USER && it.content.isNotBlank() }
             ?.content?.trim()?.take(100)
             ?: return ""
-        return "Previous topic: $lastUser."
+        return "Previous question for context: $lastUser."
     }
 
     private fun detectLocalRunnerBaseUrl(): String? {
