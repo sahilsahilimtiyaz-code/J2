@@ -7,11 +7,11 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-val keystorePath = providers.environmentVariable("JARVIS_KEYSTORE_PATH").orNull
-val keystorePassword = providers.environmentVariable("JARVIS_KEYSTORE_PASSWORD").orNull
-val keyAlias = providers.environmentVariable("JARVIS_KEY_ALIAS").orNull
-val keyPassword = providers.environmentVariable("JARVIS_KEY_PASSWORD").orNull
-val hasStableSigning = listOf(keystorePath, keystorePassword, keyAlias, keyPassword)
+val envKeystorePath = providers.environmentVariable("JARVIS_KEYSTORE_PATH").orNull
+val envKeystorePassword = providers.environmentVariable("JARVIS_KEYSTORE_PASSWORD").orNull
+val envKeyAlias = providers.environmentVariable("JARVIS_KEY_ALIAS").orNull
+val envKeyPassword = providers.environmentVariable("JARVIS_KEY_PASSWORD").orNull
+val hasStableSigning = listOf(envKeystorePath, envKeystorePassword, envKeyAlias, envKeyPassword)
     .all { !it.isNullOrBlank() }
 
 val ciRunNumber = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull?.toIntOrNull() ?: 0
@@ -75,10 +75,10 @@ android {
     signingConfigs {
         if (hasStableSigning) {
             create("stable") {
-                storeFile = file(requireNotNull(keystorePath))
-                storePassword = keystorePassword
-                this.keyAlias = keyAlias
-                this.keyPassword = keyPassword
+                storeFile = file(requireNotNull(envKeystorePath))
+                storePassword = envKeystorePassword
+                keyAlias = envKeyAlias
+                keyPassword = envKeyPassword
             }
         }
         if (localDebugKeystore.exists()) {
