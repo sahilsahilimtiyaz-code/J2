@@ -1,10 +1,10 @@
 {
-  "versionCode": 107,
-  "versionName": "1.0.7",
+  "versionCode": 109,
+  "versionName": "1.0.9",
   "apkUrl": "https://github.com/sahilsahilimtiyaz-code/J2/releases/latest/download/app-debug.apk",
   "downloadPageUrl": "https://sahilsahilimtiyaz-code.github.io/J2/",
   "releaseNotes": "",
   "releasedAt": "2026-12-21",
-  "sha256": "4614366bf36f8ff2f025dcdd4da2b0fb46bc1d801219ae68e34595dce46339c7",
+  "sha256": "276a85e05bc1c7b9f727b78c1a145366767c76879deb75a283dd968cd3d69173",
   "minSupportedVersionCode": 0
 }
