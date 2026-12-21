@@ -22,7 +22,6 @@ import math
 import os
 import sys
 
-import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -338,6 +337,8 @@ def main(argv: list[str]) -> int:
         master = _square(master, 1024)
         origin = source
     else:
+        global np
+        import numpy as np
         master = render_orb(1024)
         origin = "built-in Octa-Jarvis orb renderer"
 
